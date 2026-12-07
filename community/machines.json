@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "machines": [
+    {
+      "id": "c-001",
+      "code": "HKA1.RkpxwGD_A-UgALXz0AAE11T1POgkqWl6ULhM6UDhoKUB28cHFkCAmdKBo1IGDRqFLgcFAUbbfggTFf6WBwlwMM9wIfwQDoB8IcbE",
+      "display": {
+        "grid_successes": 5,
+        "grid_total": 245,
+        "referral_number": "Q4QKV5VW"
+      }
+    }
+  ],
+  "display": {}
+}
