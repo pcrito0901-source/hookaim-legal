@@ -1,1 +1,1 @@
-{"v":1,"on":false,"none":20,"zone":["Asia/Tokyo"],"full":{"on":true,"day":2,"gap":3,"exit":{"list":true,"prepare":true}},"reward":{"on":true,"coins":1000,"day":3}}
+{"v":1,"on":true,"none":20,"zone":["Asia/Tokyo"],"full":{"on":true,"day":2,"gap":3,"exit":{"list":true,"prepare":true}},"reward":{"on":true,"coins":1000,"day":3}}
