@@ -1,0 +1,91 @@
+# みんなの台の集計を毎日1回作る、GitHub の自動の仕事の【下書き】（CT2 ・ `V-450` ／ PB7 で2つのファイルに）。
+# この置き場では動かない。ユーザーの了承の後に、公開の置き場の `.github/workflows/community-stats.yml` として置く（手順は docs/runbook.md）。
+# 公開の置き場に置いた後も、ここは元の控えのまま（ここでは動かない）。変える時は両方を同じにする
+#
+# - 仕事の記録は誰でも読める。台本は、鍵 ・ サーバーの場所 ・ 人数 ・ 1人あたりの回数 ・ 匿名の ID を記録に出さない
+# - 外の部品（uses:）は1つも使わない。動かす機械は版を名指す（ubuntu-24.04 に入っている git ・ node ・ gh だけで動く）
+# - 分析の鍵を持つ段と、置き場に書ける段を分ける。書く段は `community/stats.json` と `community/stats-all.json` の2つしか書けない形（ファイル1つを置き換える口だけを使う）
+# - 片方のファイルの失敗で、もう片方を止めない。できた方を置き換えた後に、仕事を失敗で終える
+name: community-stats
+
+on:
+  schedule:
+    # 日本時間の 06:17（世界の時刻で前の日の 21:17）。混みやすい毎時0分を避ける
+    - cron: "17 21 * * *"
+  # 手で1回動かす
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  # 公開のページの作り直しを頼むため
+  pages: write
+
+concurrency:
+  group: community-stats
+  cancel-in-progress: false
+
+jobs:
+  stats:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 置き場の中身を取る（公開なので鍵は要らない）
+        run: git clone --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" site
+
+      - name: 数えて点検する（外れたファイルは前の日のまま ・ 失敗は最後の段で印にする）
+        id: make
+        continue-on-error: true
+        working-directory: site
+        env:
+          POSTHOG_STATS_KEY: ${{ secrets.POSTHOG_STATS_KEY }}
+          POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+          COMMUNITY_SERVER_URL: ${{ secrets.COMMUNITY_SERVER_URL }}
+        run: node tools/community-stats/make-stats.mjs --dir community
+
+      - name: 新しくなったファイルだけを置き換える
+        id: replace
+        working-directory: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for file in community/stats.json community/stats-all.json; do
+            if [ ! -f "$file" ]; then continue; fi
+            # 点検で比べた前の日のファイルの印。その後に誰かが変えていたら、GitHub が断って失敗で終わる
+            old="$(git rev-parse --quiet --verify "HEAD:${file}" || true)"
+            if [ "$(git hash-object "$file")" = "$old" ]; then
+              echo "${file} は中身が同じなので、書き換えませんでした"
+              continue
+            fi
+            # 中身は長くて命令の引数に乗らないので、ファイルで渡す
+            base64 -w0 "$file" > "${RUNNER_TEMP}/content.b64"
+            fields=(-f "message=みんなの台の集計を更新（${file##*/}）" -F "content=@${RUNNER_TEMP}/content.b64")
+            if [ -n "$old" ]; then fields+=(-f "sha=${old}"); fi
+            if gh api --silent -X PUT "repos/${GITHUB_REPOSITORY}/contents/${file}" "${fields[@]}"; then
+              echo "${file} を置き換えました"
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "${file} を置き換えられませんでした"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # 自動の仕事のコミットだけでは、公開のページが作り直されない事がある
+      - name: 公開のページを作り直す（置き換えた物がある時だけ ・ 前の段が失敗していても）
+        if: ${{ !cancelled() && steps.replace.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --silent -X POST "repos/${GITHUB_REPOSITORY}/pages/builds"; then
+            echo "公開のページの作り直しを頼めませんでした（集計のファイルは置き換え済み）"
+            exit 1
+          fi
+          echo "公開のページの作り直しを頼みました"
+
+      - name: 数える段で止めたファイルがあれば、失敗で終わる
+        if: ${{ !cancelled() && steps.make.outcome == 'failure' }}
+        run: |
+          echo "止めたファイルがあります（訳は「数えて点検する」の段の「止めました」の行）"
+          exit 1
