@@ -1,0 +1,19 @@
+{
+  "builds": [
+    38,
+    43,
+    46,
+    52
+  ],
+  "removed": [],
+  "resets": {},
+  "changed_on": null,
+  "floors": {
+    "weekly_min_plays": 50,
+    "hard_min_plays": 200,
+    "hard_min_wins": 1,
+    "hooked_min_people": 100,
+    "hooked_person_cap": 100,
+    "rank_max": 20
+  }
+}
