@@ -21,7 +21,7 @@ export const ALL_POSTS_MAX = 3_000;
 export const ALL_RANK_MAX = 40;
 /** `stats-all.json` の字の上限（アプリはこれを超えたら読まない） */
 export const ALL_MAX_CHARS = 200_000;
-/** 1回の問い合わせで受け取る行の上限（分析の側の上限と同じ ・ いっぱいなら続きを取る） */
+/** 1回の問い合わせで受け取る行の上限（分析の側の上限と同じ ・ いっぱいなら日の範囲を割って読み直す） */
 export const PAGE_ROWS = 50_000;
 /** 前の日にこの回数以上だった台だけ、増え方を見る */
 export const JUMP_MIN_PLAYS = 50;
@@ -80,33 +80,41 @@ const DAY_SQL = `intDiv(toUnixTimestamp(timestamp) + ${JST_S}, ${DAY_S})`;
 /** @param {number} day その日の始まり（日本時間）の時刻（秒） */
 const startOf = (day) => day * DAY_S - JST_S;
 
+/** 数え始めの日（アプリの公開より前 ・ 日本時間の 2026-11-01） */
+export const FIRST_DAY = Date.UTC(2026, 10, 1) / 1000 / DAY_S;
+
+// 分析は、個人の鍵の問い合わせで行を飛ばす読み方を断る（400）。続きは、日の範囲を分けて読む（`run.mjs` の `rowsOfDays`）
+
+/** @param {number} from @param {number} to 両端の日を含む */
+const daysSql = (from, to) => `AND toUnixTimestamp(timestamp) >= ${startOf(from)} AND toUnixTimestamp(timestamp) < ${startOf(to + 1)}`;
+
 /**
- * これまでの合計の元（台 ・ 版 ・ 日ごと ・ `lastDay` の終わりまで）
- * @param {number} lastDay
- * @param {number} offset
+ * 合計の元（台 ・ 版 ・ 日ごと ・ `from` の日の始まりから `to` の日の終わりまで）
+ * @param {number} from
+ * @param {number} to
  */
-export function totalsQuery(lastDay, offset) {
+export function totalsQuery(from, to) {
   return [
     `SELECT properties.community_id AS board, properties.app_version AS version, ${DAY_SQL} AS day,`,
     "sum(toInt(properties.attempt_count)) AS plays, sum(toInt(properties.success_attempt_count)) AS wins",
     `FROM events WHERE event = '${EVENT}' AND properties.community_id IS NOT NULL`,
-    `AND toUnixTimestamp(timestamp) < ${startOf(lastDay + 1)}`,
-    `GROUP BY board, version, day ORDER BY board, version, day LIMIT ${PAGE_ROWS} OFFSET ${offset}`,
+    daysSql(from, to),
+    `GROUP BY board, version, day ORDER BY board, version, day LIMIT ${PAGE_ROWS}`,
   ].join(" ");
 }
 
 /**
- * 最後の7日間の、人ごとの回数（はまる台だけが使う ・ 人の印は数える間だけ持ち、ファイルにも記録の字にも出さない）
- * @param {number} lastDay
- * @param {number} offset
+ * 人ごとの回数（`from` の日の始まりから `to` の日の終わりまで ・ はまる台だけが使う ・ 人の印は数える間だけ持ち、ファイルにも記録の字にも出さない）
+ * @param {number} from
+ * @param {number} to
  */
-export function peopleQuery(lastDay, offset) {
+export function peopleQuery(from, to) {
   return [
     `SELECT properties.community_id AS board, properties.app_version AS version, ${DAY_SQL} AS day, distinct_id AS person,`,
     "sum(toInt(properties.attempt_count)) AS plays",
     `FROM events WHERE event = '${EVENT}' AND properties.community_id IS NOT NULL`,
-    `AND toUnixTimestamp(timestamp) >= ${startOf(lastDay - 6)} AND toUnixTimestamp(timestamp) < ${startOf(lastDay + 1)}`,
-    `GROUP BY board, version, day, person ORDER BY board, version, day, person LIMIT ${PAGE_ROWS} OFFSET ${offset}`,
+    daysSql(from, to),
+    `GROUP BY board, version, day, person ORDER BY board, version, day, person LIMIT ${PAGE_ROWS}`,
   ].join(" ");
 }
 
