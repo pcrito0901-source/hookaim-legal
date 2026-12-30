@@ -23,8 +23,11 @@ export const ALL_RANK_MAX = 40;
 export const ALL_MAX_CHARS = 200_000;
 /** 1回の問い合わせで受け取る行の上限（分析の側の上限と同じ ・ いっぱいなら日の範囲を割って読み直す） */
 export const PAGE_ROWS = 50_000;
-/** 前の日にこの回数以上だった台だけ、増え方を見る */
-export const JUMP_MIN_PLAYS = 50;
+/**
+ * 前の日にこの回数以上だった台だけ、増え方を見る
+ * （50 だと、載せた翌日に本当に人気が出た台で毎日止まった ・ 2026-12-30 に 209回 → 3,495回 など3台）
+ */
+export const JUMP_MIN_PLAYS = 500;
 /** 前の日からこの倍を超えて増えたら止める */
 export const JUMP_MAX_TIMES = 10;
 
