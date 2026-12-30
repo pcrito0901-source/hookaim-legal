@@ -1,9 +1,10 @@
 /**
- * みんなの台の集計の1回分（CT2 ・ C10 ／ PB7 ・ C2 ・ C3）: 名簿を読む → 問い合わせる → ファイルごとに「数える → 前の日と比べて点検 → 置き換える」。
+ * みんなの台の集計の1回分（CT2 ・ C10 ／ PB7 ・ C2 ・ C3）: 名簿を読む → 問い合わせる → ファイルごとに「数える → 前の回と比べて点検 → 置き換える」。
+ * 1時間ごとに走らせる。集計の日は今日（日本時間 ・ 途中まで）で、7日間は今日を入れて7日。
  *
  * - 作るのは `stats.json`（運営の台だけ）と `stats-all.json`（運営の台と、載っている利用者の台）。問い合わせは1回で、同じ行から作る
- * - **片方が止まっても、もう片方は作る。** 止まった方は、前の日のファイルが1字も変わらない（別名に全部書いてから置き換える）。1つでも止まれば、終わりの値は 1
- * - **記録の字は、公開の置き場では誰でも読める。** 出すのは、決めた字 ・ 集計の日 ・ 台の数 ・ 台の ID ・ 失敗の番号と `code`（英小文字と _ だけ）だけ。
+ * - **片方が止まっても、もう片方は作る。** 止まった方は、前の回のファイルが1字も変わらない（別名に全部書いてから置き換える）。1つでも止まれば、終わりの値は 1
+ * - **記録の字は、公開の置き場では誰でも読める。** 出すのは、決めた字 ・ 集計の日 ・ 台の数 ・ 台の ID ・ 失敗の番号と `code`（英小文字と _ だけ）・ 分析から読んだ量（MB）だけ。
  *   鍵 ・ サーバーの場所 ・ 人数 ・ 1人あたりの回数 ・ 匿名の ID ・ 返事の本文 ・ 例外の字は出さない
  */
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +38,7 @@ const QUERY_TIMEOUT_MS = 120_000;
 /** 429 の時に待つ秒の上限（これより長く待てと言われたら、やり直さずに止める） */
 const RETRY_AFTER_MAX_S = 60;
 const POSTS_TIMEOUT_MS = 30_000;
+const BYTES_PER_MB = 1_000_000;
 /** 台の一覧の続きを取る回数の上限（1回に100台 ・ 消えた台も届く） */
 const MAX_POSTS_PAGES = 2_000;
 const ROSTER_FILES = ["machines.json", "machines-plus.json"];
@@ -95,16 +97,39 @@ function retryAfterOf(res) {
   return /^\d{1,4}$/.test(text) && Number(text) <= RETRY_AFTER_MAX_S ? Number(text) : null;
 }
 
+/** @typedef {{ read: number | null, left: number | null }} Usage 分析から読んだ量の合計と、最後の返事が言う残り（バイト ・ 頭が無ければ null） */
+
+/** 返事の頭の量（数字だけの時だけ読む） @param {Response} res @param {string} name @returns {number | null} */
+function bytesOf(res, name) {
+  const text = res.headers.get(name)?.trim() ?? "";
+  return /^\d{1,15}$/.test(text) ? Number(text) : null;
+}
+
+/** 断られた返事の頭も足す（残りが足りずに断られた時こそ見たい） @param {Usage} usage @param {Response} res */
+function addUsage(usage, res) {
+  const read = bytesOf(res, "x-posthog-query-bytes-read");
+  if (read != null) usage.read = (usage.read ?? 0) + read;
+  usage.left = bytesOf(res, "x-posthog-query-budget-remaining-bytes") ?? usage.left;
+}
+
+/** 記録に出す1行（読んだ量は切り上げ ・ 残りは切り捨て ・ 頭が1つも無ければ null） @param {Usage} usage @returns {string | null} */
+function usageLine({ read, left }) {
+  const parts = [];
+  if (read != null) parts.push(`分析から読んだ量 ${Math.ceil(read / BYTES_PER_MB)} MB`);
+  if (left != null) parts.push(`この1時間の残り ${Math.floor(left / BYTES_PER_MB)} MB`);
+  return parts.length > 0 ? parts.join(" ・ ") : null;
+}
+
 /**
  * JSON を送って、JSON の返事を受け取る（失敗の時に出すのは番号だけ ・ 返事の本文は読んでも出さない）。
  * `wait` を渡した時だけ（分析）: 429 は言われた秒だけ待って1回だけやり直し、失敗の番号に返事の `code` を添える
- * @param {{ url: string, headers?: Record<string, string>, body: unknown, timeoutMs: number, fetchImpl: typeof fetch, wait?: (ms: number) => Promise<void>, says: { lost: string, refused: string, unreadable: string } }} q
+ * @param {{ url: string, headers?: Record<string, string>, body: unknown, timeoutMs: number, fetchImpl: typeof fetch, wait?: (ms: number) => Promise<void>, usage?: Usage, says: { lost: string, refused: string, unreadable: string } }} q
  * @returns {Promise<unknown>}
  */
-async function post({ url, headers = {}, body, timeoutMs, fetchImpl, wait, says }) {
+async function post({ url, headers = {}, body, timeoutMs, fetchImpl, wait, usage, says }) {
   const send = async () => {
     try {
-      return await fetchImpl(url, {
+      const got = await fetchImpl(url, {
         method: "POST",
         // 鍵を別の行き先へ持って行かせない
         redirect: "error",
@@ -112,6 +137,8 @@ async function post({ url, headers = {}, body, timeoutMs, fetchImpl, wait, says 
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (usage != null) addUsage(usage, got);
+      return got;
     } catch {
       throw new StatsStop(`${says.lost}（通信の失敗か時間切れ）`);
     }
@@ -137,10 +164,10 @@ async function post({ url, headers = {}, body, timeoutMs, fetchImpl, wait, says 
 
 /**
  * 分析に1回問い合わせる（`name` は、分析の側の記録で見分けるための名）
- * @param {{ url: string, key: string, name: string, sql: string, fetchImpl: typeof fetch, wait: (ms: number) => Promise<void> }} q
+ * @param {{ url: string, key: string, name: string, sql: string, fetchImpl: typeof fetch, wait: (ms: number) => Promise<void>, usage: Usage }} q
  * @returns {Promise<unknown[]>}
  */
-async function ask({ url, key, name, sql, fetchImpl, wait }) {
+async function ask({ url, key, name, sql, fetchImpl, wait, usage }) {
   const body = /** @type {{ results?: unknown } | null} */ (
     await post({
       url,
@@ -149,6 +176,7 @@ async function ask({ url, key, name, sql, fetchImpl, wait }) {
       timeoutMs: QUERY_TIMEOUT_MS,
       fetchImpl,
       wait,
+      usage,
       says: { lost: "分析に問い合わせられませんでした", refused: "分析の問い合わせが失敗しました", unreadable: "分析の返事が読めません" },
     })
   );
@@ -182,8 +210,9 @@ function uniqueRows(rows, keyCells) {
  * @param {typeof fetch} fetchImpl
  * @param {(ms: number) => Promise<void>} wait
  * @param {number} lastDay
+ * @param {(line: string) => void} log
  */
-async function askAnalytics(env, fetchImpl, wait, lastDay) {
+async function askAnalytics(env, fetchImpl, wait, lastDay, log) {
   const key = env.POSTHOG_STATS_KEY?.trim();
   const project = env.POSTHOG_PROJECT_ID?.trim();
   if (!key || !project) throw new StatsStop("環境の変数 POSTHOG_STATS_KEY と POSTHOG_PROJECT_ID が要ります");
@@ -191,14 +220,22 @@ async function askAnalytics(env, fetchImpl, wait, lastDay) {
   const host = (env.POSTHOG_HOST?.trim() || DEFAULT_HOST).replace(/\/+$/, "");
   if (!/^https:\/\/[a-z0-9.-]+$/i.test(host)) throw new StatsStop("環境の変数 POSTHOG_HOST が https の行き先ではありません");
   const url = `${host}/api/projects/${project}/query/`;
-  const totals = await rowsOfDays((from, to) => ask({ url, key, name: "community_stats_totals", sql: totalsQuery(from, to), fetchImpl, wait }), FIRST_DAY, lastDay);
-  // 人ごとの行は多い（1日で1万行ほど）ので、はじめから1日ずつ読む
-  /** @type {unknown[][]} */
-  const people = [];
-  for (let day = lastDay - 6; day <= lastDay; day += 1) {
-    people.push(await rowsOfDays((from, to) => ask({ url, key, name: "community_stats_people", sql: peopleQuery(from, to), fetchImpl, wait }), day, day));
+  /** @type {Usage} */
+  const usage = { read: null, left: null };
+  try {
+    const totals = await rowsOfDays((from, to) => ask({ url, key, name: "community_stats_totals", sql: totalsQuery(from, to), fetchImpl, wait, usage }), FIRST_DAY, lastDay);
+    // 人ごとの行は多い（1日で1万行ほど）ので、はじめから1日ずつ読む
+    /** @type {unknown[][]} */
+    const people = [];
+    for (let day = lastDay - 6; day <= lastDay; day += 1) {
+      people.push(await rowsOfDays((from, to) => ask({ url, key, name: "community_stats_people", sql: peopleQuery(from, to), fetchImpl, wait, usage }), day, day));
+    }
+    return { totals: totalRowsOf(uniqueRows(totals, 3)), people: personRowsOf(uniqueRows(people.flat(), 4)) };
+  } finally {
+    // 1時間ごとに読むので、分析の側の1時間の枠に収まっているかを記録で見る（途中で止まった時も出す）
+    const line = usageLine(usage);
+    if (line != null) log(line);
   }
-  return { totals: totalRowsOf(uniqueRows(totals, 3)), people: personRowsOf(uniqueRows(people.flat(), 4)) };
 }
 
 /** 作り物の記録のファイル @param {string} path @param {number} lastDay */
@@ -258,7 +295,7 @@ function replaceFile(dir, name, text) {
     try {
       rmSync(temp, { force: true });
     } catch {
-      // 消せなくても、前の日のファイルはそのまま
+      // 消せなくても、前の回のファイルはそのまま
     }
     throw new StatsStop(`${name} を書けませんでした`);
   }
@@ -290,7 +327,8 @@ export async function runStats({ argv, env, now = Date.now, fetchImpl = fetch, w
     const nowMs = nowText == null ? now() : Date.parse(nowText);
     if (Number.isNaN(nowMs)) throw new StatsStop("--now の時刻が読めません");
     const today = jstDayOf(nowMs);
-    const lastDay = today - 1;
+    // 今日の分も、途中まで数える（次の回で足される）
+    const lastDay = today;
 
     const dir = resolve(dirOption);
     const config = parseConfig(readText(resolve(options.get("--config") ?? join(HERE, "stats-config.json")), "決まりのファイル"), today);
@@ -299,12 +337,12 @@ export async function runStats({ argv, env, now = Date.now, fetchImpl = fetch, w
     const recordsPath = options.get("--records");
     const rowsPath = options.get("--rows");
     const { totals, people } =
-      recordsPath != null ? readRecords(recordsPath, lastDay) : rowsPath != null ? parseRows(readText(resolve(rowsPath), "行のファイル"), lastDay) : await askAnalytics(env, fetchImpl, wait, lastDay);
+      recordsPath != null ? readRecords(recordsPath, lastDay) : rowsPath != null ? parseRows(readText(resolve(rowsPath), "行のファイル"), lastDay) : await askAnalytics(env, fetchImpl, wait, lastDay, log);
 
     /** @param {string} name @param {import("./stats-lib.mjs").LivePosts} [posts] */
     const make = (name, posts) => {
       const path = join(dir, name);
-      const previous = parsePrevious(existsSync(path) ? readText(path, `前の日の ${name} `) : null, name);
+      const previous = parsePrevious(existsSync(path) ? readText(path, `前の回の ${name} `) : null, name);
       const { file, unknown } = countStats({ roster, posts, totals, people, config, lastDay, ...(posts != null ? { rankMax: ALL_RANK_MAX } : {}) });
       const problems = checkStats({ file, unknown, roster, posts, previous, config });
       const text = statsFileText(file);

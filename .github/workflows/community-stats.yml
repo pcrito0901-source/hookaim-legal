@@ -1,4 +1,4 @@
-# みんなの台の集計を毎日1回作る、GitHub の自動の仕事の【下書き】（CT2 ・ `V-450` ／ PB7 で2つのファイルに）。
+# みんなの台の集計を1時間ごとに作る、GitHub の自動の仕事の【下書き】（CT2 ・ `V-450` ／ PB7 で2つのファイルに）。
 # この置き場では動かない。ユーザーの了承の後に、公開の置き場の `.github/workflows/community-stats.yml` として置く（手順は docs/runbook.md）。
 # 公開の置き場に置いた後も、ここは元の控えのまま（ここでは動かない）。変える時は両方を同じにする
 #
@@ -10,8 +10,8 @@ name: community-stats
 
 on:
   schedule:
-    # 日本時間の 06:17（世界の時刻で前の日の 21:17）。混みやすい毎時0分を避ける
-    - cron: "17 21 * * *"
+    # 毎時17分（今日の分も途中まで数える）。混みやすい毎時0分を避ける
+    - cron: "17 * * * *"
   # 手で1回動かす
   workflow_dispatch:
 
@@ -32,7 +32,7 @@ jobs:
       - name: 置き場の中身を取る（公開なので鍵は要らない）
         run: git clone --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" site
 
-      - name: 数えて点検する（外れたファイルは前の日のまま ・ 失敗は最後の段で印にする）
+      - name: 数えて点検する（外れたファイルは前の回のまま ・ 失敗は最後の段で印にする）
         id: make
         continue-on-error: true
         working-directory: site
@@ -52,7 +52,7 @@ jobs:
           failed=0
           for file in community/stats.json community/stats-all.json; do
             if [ ! -f "$file" ]; then continue; fi
-            # 点検で比べた前の日のファイルの印。その後に誰かが変えていたら、GitHub が断って失敗で終わる
+            # 点検で比べた前の回のファイルの印。その後に誰かが変えていたら、GitHub が断って失敗で終わる
             old="$(git rev-parse --quiet --verify "HEAD:${file}" || true)"
             if [ "$(git hash-object "$file")" = "$old" ]; then
               echo "${file} は中身が同じなので、書き換えませんでした"

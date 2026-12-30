@@ -24,11 +24,11 @@ export const ALL_MAX_CHARS = 200_000;
 /** 1回の問い合わせで受け取る行の上限（分析の側の上限と同じ ・ いっぱいなら日の範囲を割って読み直す） */
 export const PAGE_ROWS = 50_000;
 /**
- * 前の日にこの回数以上だった台だけ、増え方を見る
+ * 前の回にこの回数以上だった台だけ、増え方を見る
  * （50 だと、載せた翌日に本当に人気が出た台で毎日止まった ・ 2026-12-30 に 209回 → 3,495回 など3台）
  */
 export const JUMP_MIN_PLAYS = 500;
-/** 前の日からこの倍を超えて増えたら止める */
+/** 前の回からこの倍を超えて増えたら止める */
 export const JUMP_MAX_TIMES = 10;
 
 const DAY_S = 86_400;
@@ -198,7 +198,7 @@ export function groupRecords(records, lastDay) {
 export function parseRows(text, lastDay) {
   const o = jsonOf(text, "行のファイル");
   if (!isRecord(o) || !Array.isArray(o.totals) || !Array.isArray(o.people)) throw new StatsStop("行のファイルの形が違います");
-  // 古い行に、きのうの日付を付けない
+  // 古い行に、今日の日付を付けない
   if (o.date !== dayText(lastDay)) throw new StatsStop(`行のファイルの date が、集計の日（${dayText(lastDay)}）ではありません`);
   const people = personRowsOf(o.people);
   if (!people.every((r) => /^\d{1,9}$/.test(r.person))) throw new StatsStop("行のファイルの人の印が、通し番号ではありません");
@@ -226,7 +226,7 @@ export function applyPostsPage(posts, page) {
   return { open: true, cursor: typeof page.cursor === "string" ? page.cursor : null, more: page.more === true };
 }
 
-// ---- 決まりのファイル ・ 名簿 ・ 前の日のファイル ----
+// ---- 決まりのファイル ・ 名簿 ・ 前の回のファイル ----
 
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 function isRecord(v) {
@@ -290,17 +290,17 @@ export function rosterIds(texts) {
 }
 
 /**
- * 前の日のファイル（無い時だけ null を渡す ・ 在るのに読めない時は、はじめの1回とみなさずに止める）
+ * 前の回のファイル（無い時だけ null を渡す ・ 在るのに読めない時は、はじめの1回とみなさずに止める）
  * @param {string | null} text
  * @param {string} [name] ファイルの名
  * @returns {{ date: string, rows: { id: string, plays: number }[] } | null}
  */
 export function parsePrevious(text, name = "stats.json") {
   if (text == null) return null;
-  const o = jsonOf(text, `前の日の ${name} `);
-  if (!isRecord(o) || o.v !== 1 || dayOfText(o.date) == null || !Array.isArray(o.rows)) throw new StatsStop(`前の日の ${name} の形が違います`);
+  const o = jsonOf(text, `前の回の ${name} `);
+  if (!isRecord(o) || o.v !== 1 || dayOfText(o.date) == null || !Array.isArray(o.rows)) throw new StatsStop(`前の回の ${name} の形が違います`);
   const rows = o.rows.map((r) => {
-    if (!isRecord(r) || typeof r.id !== "string" || !BOARD_ID.test(r.id) || !Number.isSafeInteger(r.plays)) throw new StatsStop(`前の日の ${name} に、読めない行があります`);
+    if (!isRecord(r) || typeof r.id !== "string" || !BOARD_ID.test(r.id) || !Number.isSafeInteger(r.plays)) throw new StatsStop(`前の回の ${name} に、読めない行があります`);
     return { id: r.id, plays: Number(r.plays) };
   });
   return { date: String(o.date), rows };
@@ -387,8 +387,9 @@ export function countStats({ roster, posts = NO_POSTS, totals, people, config, l
   const written = (r) => {
     const postedOn = posts.get(r.id);
     if (postedOn == null) return true;
-    // 集計の日に丸1日載っていなかった台の0回は「まだ遊ばれていない」と言えないので書かない（アプリは「集計中」と出す）
-    return (newest.has(r.id) || ranked.has(r.id)) && (r.plays > 0 || postedOn < lastDay);
+    // 丸1日載っていた日がまだ無い台の0回は「まだ遊ばれていない」と言えないので書かない（アプリは「集計中」と出す）。
+    // 集計の日（今日）は途中なので、きのうが丸1日載っていた日になる台 ＝ おとといまでに載った台から書く
+    return (newest.has(r.id) || ranked.has(r.id)) && (r.plays > 0 || postedOn <= lastDay - 2);
   };
   return {
     file: { v: 1, date: dayText(lastDay), rows: all.filter(written), rank },
@@ -423,18 +424,18 @@ export function checkStats({ file, unknown, roster, posts = NO_POSTS, previous, 
 
   if (previous != null) {
     const before = new Map(previous.rows.map((r) => [r.id, r.plays]));
-    // 人が決まりを変えた後の、はじめの1回だけは、減っていても通す
+    // 人が決まりを変えた日までのファイルと比べる時は、減っていても通す（変えた日は前の回のファイルも同じ日なので、その日を含む）
     const changedOn = config.changed_on == null ? null : dayOfText(config.changed_on);
-    const changed = changedOn != null && Number(dayOfText(previous.date)) < changedOn;
-    if (!changed) add("合計が前の日より減った台があります", file.rows.filter((r) => !Object.hasOwn(config.resets, r.id) && r.plays < (before.get(r.id) ?? 0)).map((r) => r.id));
+    const changed = changedOn != null && Number(dayOfText(previous.date)) <= changedOn;
+    if (!changed) add("合計が前の回より減った台があります", file.rows.filter((r) => !Object.hasOwn(config.resets, r.id) && r.plays < (before.get(r.id) ?? 0)).map((r) => r.id));
     // 載せたばかりの利用者の台は、ふつうに10倍を超えるので見ない
     add(
-      `合計が前の日の${JUMP_MAX_TIMES}倍を超えた台があります`,
+      `合計が前の回の${JUMP_MAX_TIMES}倍を超えた台があります`,
       file.rows.filter((r) => listed.has(r.id) && (before.get(r.id) ?? 0) >= JUMP_MIN_PLAYS && r.plays > (before.get(r.id) ?? 0) * JUMP_MAX_TIMES).map((r) => r.id),
     );
     // 別のサーバーの一覧を読んだ時に、利用者の台を全部落とさないため
     const postsBefore = previous.rows.filter((r) => !listed.has(r.id) && POST_ID.test(r.id));
-    if (postsBefore.length > 0 && postsBefore.every((r) => !posts.has(r.id))) problems.push("前の日に在った利用者の台が、全部消えています");
+    if (postsBefore.length > 0 && postsBefore.every((r) => !posts.has(r.id))) problems.push("前の回に在った利用者の台が、全部消えています");
   }
   return problems;
 }
